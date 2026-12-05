@@ -3,9 +3,10 @@
 package windows
 
 import (
-	"mfeeder/internal/watcher/core"
 	"strings"
 	"unsafe"
+
+	"mfeeder/internal/watcher/core"
 
 	"golang.org/x/sys/windows"
 )
@@ -17,7 +18,7 @@ func isOpenedWindow(hwnd uintptr) bool {
 	}
 
 	isIcon, _, _ := isIconic.Call(hwnd)
-	if isIcon == 1 {
+	if isIcon != 0 {
 		return false
 	}
 
@@ -25,18 +26,22 @@ func isOpenedWindow(hwnd uintptr) bool {
 }
 
 func isAppWindow(hwnd uintptr) bool {
-	var clocked int32 = 0
-	ret, _, _ := dwmGetWindowAttribute.Call(hwnd, uintptr(14), uintptr(unsafe.Pointer(&clocked)), unsafe.Sizeof(clocked))
+	root, _, _ := getAncestor.Call(hwnd, 2) // GA_ROOT
+	if root != hwnd {
+		return false
+	}
+	var cloaked int32
+	ret, _, _ := dwmGetWindowAttribute.Call(hwnd, uintptr(14), uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked))
 	if ret != 0 {
 		return false
 	}
 
-	if clocked != 0 {
+	if cloaked != 0 {
 		return false
 	}
 
-	exStyle, _, _ := getWindowLongPtrW.Call(hwnd, ^uintptr(19))
-	if exStyle&0x00000080 != 0 || exStyle == 0 {
+	exStyle, _, _ := getWindowLongW.Call(hwnd, ^uintptr(19))
+	if exStyle&0x00000080 != 0 {
 		return false
 	}
 
@@ -48,7 +53,7 @@ func isAppWindow(hwnd uintptr) bool {
 	return true
 }
 
-func getWindowInfo(hwnd uintptr, fHwnd uintptr) (core.Window, error) {
+func getWindowInfo(hwnd uintptr) (core.Window, error) {
 	pid, err := getPid(hwnd)
 	if err != nil {
 		return core.Window{}, err
@@ -68,10 +73,10 @@ func getWindowInfo(hwnd uintptr, fHwnd uintptr) (core.Window, error) {
 	windowTitle := getWindowTitle(hwnd)
 
 	window := core.Window{
-		Pid:     int(pid),
-		Title:   windowTitle,
-		Exe:     exeName,
-		Focused: fHwnd == hwnd,
+		Handle: hwnd,
+		Pid:    int(pid),
+		Title:  windowTitle,
+		Exe:    exeName,
 	}
 
 	return window, nil
@@ -88,10 +93,17 @@ func getPid(hwnd uintptr) (int32, error) {
 
 func getExeName(proc uintptr) (string, error) {
 	eName := make([]uint16, 256)
-	eNameLen := uint32(len(eName))
-	ret, _, err := queryFullProcessImageName.Call(proc, 0, uintptr(unsafe.Pointer(&eName[0])), uintptr(unsafe.Pointer(&eNameLen)))
-	if ret == 0 {
-		return "", err
+	for {
+		n := uint32(len(eName))
+		ret, _, err := queryFullProcessImageName.Call(proc, 0, uintptr(unsafe.Pointer(&eName[0])), uintptr(unsafe.Pointer(&n)))
+		if ret != 0 {
+			eName = eName[:n]
+			break
+		}
+		if err != windows.ERROR_INSUFFICIENT_BUFFER || len(eName) >= 32768 {
+			return "", err
+		}
+		eName = make([]uint16, 2*len(eName))
 	}
 
 	name := windows.UTF16ToString(eName)
@@ -100,11 +112,15 @@ func getExeName(proc uintptr) (string, error) {
 		name = name[i+1:]
 	}
 
-	return strings.TrimSuffix(name, ".exe"), nil
+	if len(name) >= 4 && strings.EqualFold(name[len(name)-4:], ".exe") {
+		name = name[:len(name)-4]
+	}
+	return name, nil
 }
 
 func getWindowTitle(hwnd uintptr) string {
-	wName := make([]uint16, 256)
+	length, _, _ := getWindowTextLength.Call(hwnd)
+	wName := make([]uint16, int(min(length, 32767))+1)
 	_, _, _ = getWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&wName[0])), uintptr(len(wName)))
 	return windows.UTF16ToString(wName)
 }

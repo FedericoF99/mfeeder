@@ -34,13 +34,14 @@ func TestPrintSessionsSortsAndFormatsRows(t *testing.T) {
 
 func TestPrintGroupedByExeAggregatesAndSorts(t *testing.T) {
 	sessions := []sqlite.Session{
-		{Exe: "code", Title: "one", TimeOpened: 10_000, TimeFocused: 10_000},
-		{Exe: "code", Title: "two", TimeOpened: 20_000, TimeFocused: 20_000},
+		{Exe: "code", Title: "one", TimeOpened: 3_600_000, TimeFocused: 10_000},
+		{Exe: "CODE", Title: "two", TimeOpened: 3_600_000, TimeFocused: 20_000},
 		{Exe: "browser", Title: "docs", TimeOpened: 90_000, TimeFocused: 1_000},
 	}
 
 	out := captureStdout(t, func() {
-		if err := PrintGroupedByExe(sessions); err != nil {
+		report := sqlite.DayReport{Sessions: sessions, ExeOpened: map[string]int64{"code": 5_400_000, "browser": 90_000}}
+		if err := PrintGroupedByExe(report); err != nil {
 			t.Fatalf("print grouped by exe: %v", err)
 		}
 	})
@@ -48,7 +49,12 @@ func TestPrintGroupedByExeAggregatesAndSorts(t *testing.T) {
 	if !strings.Contains(out, "EXE") || !strings.Contains(out, "code") || !strings.Contains(out, "browser") {
 		t.Fatalf("missing grouped output: %q", out)
 	}
-	if strings.Index(out, "code") > strings.Index(out, "browser") {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "code ") && !strings.Contains(line, "1h 30m") {
+			t.Fatalf("expected the union of window times on the code row: %q", line)
+		}
+	}
+	if strings.Contains(out, "CODE") || strings.Index(out, "code") > strings.Index(out, "browser") {
 		t.Fatalf("groups not sorted by focus time: %q", out)
 	}
 }
@@ -104,7 +110,24 @@ func TestProjectFromTitleFallback(t *testing.T) {
 }
 
 func TestFormatMs(t *testing.T) {
-	if got := formatMs(90 * 60 * 1000); got != "1h 30m" {
-		t.Fatalf("unexpected formatted duration: %q", got)
+	for ms, want := range map[int64]string{
+		0: "0s", 15: "15ms", 999: "999ms", 1000: "1s", 59999: "59s",
+		60000: "0h 1m", 90 * 60 * 1000: "1h 30m",
+	} {
+		if got := formatMs(ms); got != want {
+			t.Fatalf("%dms: expected %s, got %s", ms, want, got)
+		}
+	}
+}
+
+func TestPrintSessionsKeepsMultilineTitleInOneRow(t *testing.T) {
+	out := captureStdout(t, func() {
+		err := PrintSessions([]sqlite.Session{{Exe: "editor", Title: "A\nB\tC"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Count(out, "\n") != 2 || !strings.Contains(out, "A B C") {
+		t.Fatalf("invalid report row: %q", out)
 	}
 }

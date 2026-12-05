@@ -7,184 +7,90 @@ import (
 	"fmt"
 	"mfeeder/internal/watcher/core"
 	"time"
+
+	driver "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
-const createQuery = `
-	insert into sessions 
-	    (
-	     pid, exe, title, time_opened_ms, time_focused_ms,
-	     opened_started_at_ms, focused_started_at_ms, opened, focused, session_date
-	    )
-		values 
-	(
-	 ?, ?, ?, 0, 0, ?, ?, true, ?, ?
-	)`
+const openInterval = `
+	insert into window_intervals (hwnd, pid, exe, title, focused, start_ms, end_ms, active)
+	values (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)
+	on conflict(hwnd, pid, exe, title, focused) where active = 1 do nothing`
 
-func WindowOpened(ctx context.Context, window core.Window, db *sql.DB) error {
-	now := time.Now()
-
-	row := db.QueryRowContext(ctx,
-		`select id, title, opened from sessions 
-            	where pid = ? and exe = ? and title = ?`,
-		window.Pid, window.Exe, window.Title)
-
-	var id int
-	var title string
-	var opened bool
-
-	err := row.Scan(&id, &title, &opened)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			err = createWindow(false, ctx, window, db)
-			if err != nil {
-				return err
-			}
-			return nil
+func ApplyEvent(ctx context.Context, db *sql.DB, event core.WindowEvent) error {
+	for {
+		err := applyEvent(ctx, db, event)
+		var dbErr *driver.Error
+		if !errors.As(err, &dbErr) || dbErr.Code()&0xff != sqlite3.SQLITE_BUSY {
+			return err
 		}
-		return err
-	}
-
-	if opened {
-		return nil
-	}
-
-	_, err = db.ExecContext(ctx,
-		`update sessions set opened = 1, opened_started_at_ms = ? where id = ?`,
-		now.UnixMilli(), id)
-
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func createWindow(focused bool, ctx context.Context, window core.Window, db *sql.DB) error {
-	now := time.Now()
-	nowMs := now.UnixMilli()
-
-	var focusedStartedAtMs int64 = 0
-	if focused {
-		focusedStartedAtMs = nowMs
-	}
-
-	res, err := db.ExecContext(ctx, createQuery, window.Pid, window.Exe, window.Title, nowMs, focusedStartedAtMs, focused, now.Format("2006-01-02"))
-	if err != nil {
-		return err
-	}
-	if r, e := res.RowsAffected(); e != nil {
-		return e
-	} else if r != 1 {
-		return fmt.Errorf("unexpected number of rows affected: %d", r)
-	}
-
-	return nil
-}
-
-func WindowClosed(ctx context.Context, window core.Window, db *sql.DB) error {
-	now := time.Now()
-
-	row := db.QueryRowContext(ctx,
-		`select id, title, time_opened_ms, opened_started_at_ms, time_focused_ms, focused_started_at_ms, opened, focused 
-				from sessions where pid = ? and exe = ? and title = ?`,
-		window.Pid, window.Exe, window.Title)
-
-	var id int
-	var title string
-	var timeOpenedMs int64
-	var openedStartedAtMs int64
-	var timeFocusedMs int64
-	var focusedStartedAtMs int64
-	var opened bool
-	var focused bool
-
-	err := row.Scan(&id, &title, &timeOpenedMs, &openedStartedAtMs, &timeFocusedMs, &focusedStartedAtMs, &opened, &focused)
-	if err != nil {
-		return err
-	}
-
-	if !opened && !focused {
-		return nil
-	}
-
-	msOpened := (now.UnixMilli() - openedStartedAtMs) + timeOpenedMs
-	msFocused := (now.UnixMilli() - focusedStartedAtMs) + timeFocusedMs
-
-	if msFocused < 0 {
-		msFocused = 0
-	}
-	if msOpened < 0 {
-		msOpened = 0
-	}
-
-	_, err = db.ExecContext(ctx,
-		`update sessions set opened = 0, focused = 0, time_opened_ms = ?, 
-                time_focused_ms = case when focused = 1 then ? else time_focused_ms end 
-                where id = ?`, msOpened, msFocused, id)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func WindowFocused(ctx context.Context, window core.Window, db *sql.DB) error {
-	now := time.Now()
-
-	row := db.QueryRowContext(ctx,
-		`select id, title, time_focused_ms, focused_started_at_ms, focused 
-				from sessions where pid = ? and exe = ? and title = ?`,
-		window.Pid, window.Exe, window.Title)
-
-	var id int
-	var title string
-	var timeFocusedMs int64
-	var focusedStartedAtMs int64
-	var focused bool
-
-	err := row.Scan(&id, &title, &timeFocusedMs, &focusedStartedAtMs, &focused)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			err = resetAllFocused(now, ctx, db)
-			if err != nil {
-				return err
-			}
-			err = createWindow(true, ctx, window, db)
-			if err != nil {
-				return err
-			}
-			return nil
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
-		return err
 	}
-
-	if focused {
-		return nil
-	}
-
-	err = resetAllFocused(now, ctx, db)
-	if err != nil {
-		return err
-	}
-
-	_, err = db.ExecContext(ctx,
-		`update sessions set opened = 1, focused = 1, focused_started_at_ms = ? 
-                where id = ?`, now.UnixMilli(), id)
-
-	if err != nil {
-		return err
-	}
-
-	return nil
 }
 
-func resetAllFocused(now time.Time, ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx,
-		`update sessions set focused = 0, time_focused_ms = max(0, (? - focused_started_at_ms) + time_focused_ms)
-                where focused = 1`, now.UnixMilli())
-
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+func applyEvent(ctx context.Context, db *sql.DB, event core.WindowEvent) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	return nil
+	defer tx.Rollback()
+
+	// Checkpoints and transitions confirm the preceding state. A snapshot
+	// after lost events closes it at the beginning of the gap.
+	until := event.At
+	reset := !event.ResetAt.IsZero()
+	if reset {
+		until = event.ResetAt
+	}
+	_, err = tx.ExecContext(ctx, `update window_intervals set end_ms = max(end_ms, ?), active = ?
+		where active = 1`, until.UnixMilli(), !reset)
+	if err != nil {
+		return err
+	}
+
+	for _, change := range event.Changes {
+		err = applyChange(ctx, tx, event.At.UnixMilli(), change)
+		if err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func applyChange(ctx context.Context, tx *sql.Tx, at int64, change core.Change) error {
+	w := change.Window
+	const windowKey = "hwnd = ? and pid = ? and exe = ? and title = ?"
+	const endFocus = "update window_intervals set active = 0 where active = 1 and focused = 1"
+
+	switch change.Kind {
+	case core.WindowClosed:
+		_, err := tx.ExecContext(ctx, "update window_intervals set active = 0 where active = 1 and "+windowKey,
+			int64(w.Handle), w.Pid, w.Exe, w.Title)
+		return err
+	case core.FocusCleared:
+		_, err := tx.ExecContext(ctx, endFocus)
+		return err
+	case core.WindowFocused:
+		_, err := tx.ExecContext(ctx, endFocus+" and not ("+windowKey+")", int64(w.Handle), w.Pid, w.Exe, w.Title)
+		if err != nil {
+			return err
+		}
+	case core.WindowOpened:
+	default:
+		return fmt.Errorf("unknown window event %q", change.Kind)
+	}
+
+	_, err := tx.ExecContext(ctx, openInterval, int64(w.Handle), w.Pid, w.Exe, w.Title, false, at)
+	if err != nil {
+		return err
+	}
+	if change.Kind == core.WindowFocused {
+		_, err = tx.ExecContext(ctx, openInterval, int64(w.Handle), w.Pid, w.Exe, w.Title, true, at)
+	}
+	return err
 }

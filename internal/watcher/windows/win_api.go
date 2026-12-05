@@ -3,12 +3,23 @@
 package windows
 
 import (
-	"syscall"
+	"golang.org/x/sys/windows"
 )
 
 var (
+	wts               = windows.NewLazySystemDLL("wtsapi32.dll")
+	registerSession   = wts.NewProc("WTSRegisterSessionNotification")
+	unregisterSession = wts.NewProc("WTSUnRegisterSessionNotification")
+	querySession      = wts.NewProc("WTSQuerySessionInformationW")
+
 	// USER32
-	user32                   = syscall.NewLazyDLL("User32.dll")
+	user32                   = windows.NewLazySystemDLL("User32.dll")
+	registerPower            = user32.NewProc("RegisterSuspendResumeNotification")
+	unregisterPower          = user32.NewProc("UnregisterSuspendResumeNotification")
+	setTimer                 = user32.NewProc("SetTimer")
+	unregisterClass          = user32.NewProc("UnregisterClassW")
+	getAncestor              = user32.NewProc("GetAncestor")
+	getWindowTextLength      = user32.NewProc("GetWindowTextLengthW")
 	enumWindows              = user32.NewProc("EnumWindows")
 	getWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
 	isWindowVisible          = user32.NewProc("IsWindowVisible")
@@ -16,7 +27,7 @@ var (
 	getWindowTextW           = user32.NewProc("GetWindowTextW")
 	isIconic                 = user32.NewProc("IsIconic")
 	getWindow                = user32.NewProc("GetWindow")
-	getWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
+	getWindowLongW           = user32.NewProc("GetWindowLongW")
 	setWinEventHook          = user32.NewProc("SetWinEventHook")
 	procUnhookWinEvent       = user32.NewProc("UnhookWinEvent")
 	procGetMessage           = user32.NewProc("GetMessageW")
@@ -31,14 +42,15 @@ var (
 	postMessageW             = user32.NewProc("PostMessageW")
 
 	// KERNEL32
-	kernel32                  = syscall.NewLazyDLL("Kernel32.dll")
+	kernel32                  = windows.NewLazySystemDLL("Kernel32.dll")
+	getTickCount              = kernel32.NewProc("GetTickCount")
 	openProcess               = kernel32.NewProc("OpenProcess")
 	queryFullProcessImageName = kernel32.NewProc("QueryFullProcessImageNameW")
 	procCloseHandle           = kernel32.NewProc("CloseHandle")
 	getModuleHandleW          = kernel32.NewProc("GetModuleHandleW")
 
 	// DWM
-	dwmapi                = syscall.NewLazyDLL("Dwmapi.dll")
+	dwmapi                = windows.NewLazySystemDLL("Dwmapi.dll")
 	dwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
@@ -49,17 +61,40 @@ const (
 	EventSystemMinimizeStart uint32 = 0x0016
 	EventSystemMinimizeEnd   uint32 = 0x0017
 
-	EventObjectCreate  uint32 = 0x8000
 	EventObjectDestroy uint32 = 0x8001
 	EventObjectShow    uint32 = 0x8002
 	EventObjectHide    uint32 = 0x8003
 
-	WmClose      = 0x0010
-	WmEndsession = 0x0016
-	WmDestroy    = 0x0002
+	EventObjectNameChange uint32 = 0x800c
+	wmStopWatcher                = 0x8001 // private WM_APP message
+	WmTimer                      = 0x113
+	WmPowerBroadcast             = 0x218
+	WmSessionChange              = 0x2b1
+	WmClose                      = 0x0010
+	WmEndsession                 = 0x0016
+	WmDestroy                    = 0x0002
+
+	wtsConsoleConnect    = 1
+	wtsConsoleDisconnect = 2
+	wtsRemoteConnect     = 3
+	wtsRemoteDisconnect  = 4
+	wtsSessionLock       = 7
+	wtsSessionUnlock     = 8
+
+	pbtApmSuspend         = 4
+	pbtApmResumeSuspend   = 7
+	pbtApmResumeAutomatic = 18
 
 	WsOverlapped = 0x00000000
 )
+
+type wtsInfoExHeader struct {
+	level     uint32
+	_         uint32
+	sessionID uint32
+	state     uint32
+	flags     uint32
+}
 
 type point struct {
 	x int32

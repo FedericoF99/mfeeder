@@ -224,3 +224,65 @@ func withConfigPath(t *testing.T, path string) {
 	t.Helper()
 	t.Setenv("MFEEDER_DATA_DIR", filepath.Dir(path))
 }
+
+func TestReloadPreservesTitlesAndMatchesExecutableCase(t *testing.T) {
+	withConfigContent(t, "EXCLUSIONS=Quarterly Review, Code.EXE\n")
+	cfg, err := LoadConfig(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cfg.Exclusions(), "Quarterly Review") || !cfg.ExcludesExe("code") {
+		t.Fatal(cfg.Exclusions())
+	}
+	if err := RmExclusion("Code.EXE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RmExclusion("Quarterly Review"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddExclusion("New Title"); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := cfg.Reload()
+	if err != nil || !changed || !slices.Contains(cfg.Exclusions(), "New Title") || cfg.ExcludesExe("CODE") {
+		t.Fatalf("reload: %v, %v", cfg.Exclusions(), err)
+	}
+}
+
+func TestWindowsConfigRoundTrip(t *testing.T) {
+	withConfigContent(t, "\uFEFFEXCLUSIONS=One\r\nOTHER=value\r\n")
+	cfg, err := LoadConfig(true)
+	if err != nil || !cfg.ExcludesExe("One") {
+		t.Fatalf("read exclusions with BOM: %v, %v", cfg, err)
+	}
+	if err := AddExclusion("Two"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("MFEEDER_DATA_DIR"), "mfeeder.conf"))
+	if err != nil || string(data) != "\uFEFFEXCLUSIONS=One,Two\r\nOTHER=value\r\n" {
+		t.Fatalf("updated config: %q, %v", data, err)
+	}
+	for _, value := range []string{"one,two", "one\ntwo", "one\rtwo"} {
+		if err := AddExclusion(value); err == nil {
+			t.Fatalf("accepted invalid exclusion %q", value)
+		}
+	}
+}
+
+func TestMissingExclusionsOnStartupAndReload(t *testing.T) {
+	withConfigContent(t, "EXCLUSIONS=One\n")
+	cfg, err := LoadConfig(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(os.Getenv("MFEEDER_DATA_DIR"), "mfeeder.conf")
+	if err := os.WriteFile(path, []byte("OTHER=value\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(true); err == nil {
+		t.Fatal("expected startup error with missing exclusions")
+	}
+	if changed, err := cfg.Reload(); changed || err == nil || !cfg.ExcludesExe("One") {
+		t.Fatalf("lost active exclusions: %v, %v", cfg, err)
+	}
+}

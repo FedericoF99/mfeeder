@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"mfeeder/internal/appdata"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -22,6 +23,28 @@ type Conf struct {
 
 func (c *Conf) Exclusions() []string {
 	return c.exclusions
+}
+
+func (c *Conf) ExcludesExe(exe string) bool {
+	for _, value := range c.exclusions {
+		if strings.EqualFold(value, exe) || strings.EqualFold(value, exe+".exe") {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Conf) Reload() (bool, error) {
+	cfg, err := LoadConfig(false)
+	if err != nil {
+		return false, err
+	}
+	if slices.Equal(c.exclusions, cfg.exclusions) {
+		return false, nil
+	}
+
+	c.exclusions = cfg.exclusions
+	return true, nil
 }
 
 /////
@@ -50,24 +73,24 @@ func LoadConfig(ow bool) (*Conf, error) {
 	scan := bufio.NewScanner(cFile)
 	cfg := Conf{}
 
-	for scan.Scan() {
-		line := strings.TrimSpace(scan.Text())
+	for first := true; scan.Scan(); first = false {
+		line := scan.Text()
+		if first {
+			line = strings.TrimPrefix(line, "\uFEFF")
+		}
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 
 		if strings.HasPrefix(line, "EXCLUSIONS=") {
-			trimmed := strings.TrimPrefix(line, "EXCLUSIONS=")
-			if trimmed != "" {
-				trimmed = strings.Replace(trimmed, " ", "", -1)
-				e := strings.Split(trimmed, ",")
-
-				for i := range len(e) {
-					if e[i] == "" || slices.Contains(cfg.exclusions, e[i]) {
-						continue
-					}
-
-					cfg.exclusions = append(cfg.exclusions, e[i])
+			if cfg.exclusions == nil {
+				cfg.exclusions = []string{}
+			}
+			for _, value := range strings.Split(strings.TrimPrefix(line, "EXCLUSIONS="), ",") {
+				value = strings.TrimSpace(value)
+				if value != "" && !slices.Contains(cfg.exclusions, value) {
+					cfg.exclusions = append(cfg.exclusions, value)
 				}
 			}
 		}
@@ -77,6 +100,9 @@ func LoadConfig(ow bool) (*Conf, error) {
 		return nil, err
 	}
 
+	if cfg.exclusions == nil {
+		return nil, errors.New("missing EXCLUSIONS entry")
+	}
 	return &cfg, nil
 }
 
@@ -112,9 +138,6 @@ func RmExclusion(exc string) error {
 		return fmt.Errorf("error loading config: %v", err)
 	}
 
-	if cfg.exclusions == nil {
-		return errors.New("no exclusions found")
-	}
 	if !slices.Contains(cfg.exclusions, exc) {
 		return errors.New("exclusion not found, you should try an existing one")
 	}
@@ -139,14 +162,15 @@ func AddExclusion(exc string) error {
 		return errors.New("empty exclusion not allowed")
 	}
 
+	if strings.ContainsAny(exc, ",\r\n") {
+		return errors.New("exclusions cannot contain commas or line breaks")
+	}
+
 	cfg, err := LoadConfig(false)
 	if err != nil {
 		return fmt.Errorf("error loading config: %v", err)
 	}
 
-	if cfg.exclusions == nil {
-		return errors.New("no exclusions found")
-	}
 	if slices.Contains(cfg.exclusions, exc) {
 		return errors.New("exclusion already exists")
 	}
@@ -172,17 +196,42 @@ func overwriteConf(cfg *Conf) error {
 		return err
 	}
 
-	lines := strings.Split(string(file), "\n")
+	content := string(file)
+	bom := ""
+	if strings.HasPrefix(content, "\uFEFF") {
+		bom = "\uFEFF"
+		content = strings.TrimPrefix(content, bom)
+	}
+	lines := strings.Split(content, "\n")
 
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
 
 		if strings.HasPrefix(line, "EXCLUSIONS=") {
-			lines[i] = "EXCLUSIONS=" + strings.Join(cfg.exclusions, ",")
+			ending := ""
+			if strings.HasSuffix(lines[i], "\r") {
+				ending = "\r"
+			}
+			lines[i] = "EXCLUSIONS=" + strings.Join(cfg.exclusions, ",") + ending
 		}
 	}
 
-	err = os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0644)
+	// The watcher can reload while the CLI is writing.
+	tmp, err := os.CreateTemp(filepath.Dir(filePath), ".mfeeder-conf-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(bom + strings.Join(lines, "\n"))
+	if err != nil {
+		tmp.Close()
+		return err
+	}
+	err = tmp.Close()
+	if err != nil {
+		return err
+	}
+	err = os.Rename(tmp.Name(), filePath)
 	if err != nil {
 		return err
 	}

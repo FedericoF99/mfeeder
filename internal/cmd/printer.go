@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
-	"time"
+	"unicode"
 )
 
 var exeGroups = map[string]struct{}{
@@ -63,7 +63,7 @@ func PrintSessions(sessions []sqlite.Session) error {
 	})
 
 	for _, s := range sessions {
-		_, err = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Exe, s.Title, formatMs(s.TimeOpened), formatMs(s.TimeFocused))
+		_, err = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", displayText(s.Exe), displayText(s.Title), formatMs(s.TimeOpened), formatMs(s.TimeFocused))
 		if err != nil {
 			return err
 		}
@@ -77,15 +77,18 @@ func PrintSessions(sessions []sqlite.Session) error {
 	return nil
 }
 
-func PrintGroupedByExe(sessions []sqlite.Session) error {
+func PrintGroupedByExe(report sqlite.DayReport) error {
 	var groups = make([]group, 0)
 
-	for _, s := range sessions {
-		exe := s.Exe
+	for _, s := range report.Sessions {
+		exe := strings.ToLower(s.Exe)
 		groups = insert(exe, s, groups)
 	}
 
-	err := printGroups(groups, "EXE\tTIME OPENED\tTIME FOCUSED")
+	if report.HasLegacyTotals {
+		fmt.Println("TIME OPENED includes per-window sums for data recorded before the upgrade.")
+	}
+	err := printGroups(groups, report.ExeOpened, "EXE\tTIME OPENED\tTIME FOCUSED")
 	if err != nil {
 		return err
 	}
@@ -110,7 +113,7 @@ func PrintGroupedByProject(sessions []sqlite.Session) error {
 		groups = insert(project, s, groups)
 	}
 
-	err := printGroups(groups, "PROJECT\tTIME OPENED\tTIME FOCUSED")
+	err := printGroups(groups, nil, "PROJECT\tTIME OPENED\tTIME FOCUSED")
 	if err != nil {
 		return err
 	}
@@ -118,7 +121,7 @@ func PrintGroupedByProject(sessions []sqlite.Session) error {
 	return nil
 }
 
-func printGroups(gs []group, title string) error {
+func printGroups(gs []group, exeOpened map[string]int64, title string) error {
 	for i := range gs {
 		var tf int64 = 0
 		var to int64 = 0
@@ -129,6 +132,9 @@ func printGroups(gs []group, title string) error {
 
 		gs[i].timeFocused = tf
 		gs[i].timeOpened = to
+		if exeOpened != nil {
+			gs[i].timeOpened = exeOpened[gs[i].key]
+		}
 	}
 
 	sort.Slice(gs, func(i, j int) bool {
@@ -150,7 +156,7 @@ func printGroups(gs []group, title string) error {
 	}
 
 	for _, v := range gs {
-		_, err = fmt.Fprintf(w, "%s\t%s\t%s\n", v.key, formatMs(v.timeOpened), formatMs(v.timeFocused))
+		_, err = fmt.Fprintf(w, "%s\t%s\t%s\n", displayText(v.key), formatMs(v.timeOpened), formatMs(v.timeFocused))
 		if err != nil {
 			return err
 		}
@@ -161,7 +167,7 @@ func printGroups(gs []group, title string) error {
 				prefix = "  └─ "
 			}
 
-			_, err = fmt.Fprintf(w, "%s\t%s\t%s\n", prefix+" "+s.Title, formatMs(s.TimeOpened), formatMs(s.TimeFocused))
+			_, err = fmt.Fprintf(w, "%s\t%s\t%s\n", prefix+" "+displayText(s.Title), formatMs(s.TimeOpened), formatMs(s.TimeFocused))
 			if err != nil {
 				return err
 			}
@@ -210,9 +216,26 @@ func projectFromTitle(title string) (string, string) {
 	return "undefined", ""
 }
 
+func displayText(value string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, value)
+}
+
 func formatMs(ms int64) string {
-	d := time.Duration(ms) * time.Millisecond
-	m := int(d.Minutes())
+	if ms == 0 {
+		return "0s"
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	if ms < 60000 {
+		return fmt.Sprintf("%ds", ms/1000)
+	}
+	m := ms / 60000
 
 	hours := m / 60
 	minutes := m - (hours * 60)

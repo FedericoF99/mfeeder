@@ -3,31 +3,35 @@
 package windows
 
 import (
-	"context"
-	"mfeeder/internal/config"
-	"mfeeder/internal/shutdown"
 	"testing"
+	"time"
+
+	"mfeeder/internal/config"
 )
 
-func TestWatcher(t *testing.T) {
+func TestWatcherFlushesBeforeShutdown(t *testing.T) {
 	w := &WinWatcher{Cfg: &config.Conf{}}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	sdManager := shutdown.Manager{Cancel: cancel}
-
-	ch, _ := w.Watch(&sdManager)
-
-	postMessageW.Call(w.hwnd, uintptr(WmClose), 0, 0)
-
+	ch, err := w.Watch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if ok, _, err := postMessageW.Call(w.hwnd, WmClose, 0, 0); ok == 0 {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
 	for {
 		select {
-		case <-ctx.Done():
-			w.WG.Wait()
-			println("main loop stopped")
-			return
-		case event := <-ch:
-			println(event.WindowEvent, event.Window.Title)
+		case event, ok := <-ch:
+			if !ok {
+				t.Fatal("watcher stopped before final flush")
+			}
+			if event.Flushed != nil {
+				close(event.Flushed)
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for shutdown")
 		}
 	}
-
 }

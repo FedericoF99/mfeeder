@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunGetExclusions(t *testing.T) {
@@ -46,5 +47,15 @@ func TestRunExAddAndRemove(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "EXCLUSIONS=bar") {
 		t.Fatalf("remove did not update config: %q", content)
+	}
+}
+
+func TestReportDateUsesMostRecentOccurrence(t *testing.T) {
+	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.Local)
+	for value, want := range map[string]string{"11-20": "2026-11-20", "11-25": "2025-11-25", "02-29": "2024-02-29"} {
+		got, err := reportDate(now, value)
+		if err != nil || got.Format("2006-01-02") != want {
+			t.Fatalf("%s: got %v, %v", value, got, err)
+		}
 	}
 }

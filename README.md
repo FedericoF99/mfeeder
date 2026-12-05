@@ -74,7 +74,7 @@ To start it automatically with Windows, use Task Scheduler:
 3. In **General**:
    - name: `mfeederd`
    - enable **Run only when user is logged on**
-   - optionally enable **Run with highest privileges** if needed
+   - leave **Run with highest privileges** unchecked for normal desktop tracking
 4. In **Triggers**:
    - add a new trigger
    - begin the task: **At log on**
@@ -125,6 +125,22 @@ Then check:
 mfeeder --help
 ```
 
+## Updating an existing installation
+
+1. Stop the running daemon and close the CLI. If you use Task Scheduler, end the running task and wait for `mfeederd.exe` to exit.
+2. Back up the data folder (`%LOCALAPPDATA%\mfeeder` or your `MFEEDER_DATA_DIR` override).
+3. Replace both executables, keep the same data folder, and start the task again.
+
+You can keep your existing `mfeeder.db`. Starting the daemon or running `mfeeder day` upgrades a version 0 database to version 1 in a single SQLite transaction. The reports use the stored daily totals for older recordings, including any inaccurate durations recorded at the time. New recordings use `window_intervals` to store the start and last confirmed end of each opening and focus interval. To roll back, stop the daemon and restore the backup together with the old binaries.
+
+### Checking the update on Windows
+
+1. Start the daemon. Run `mfeeder day -e` and note the current `TIME FOCUSED` for a tracked application such as Notepad. If it has no row yet, start from zero.
+2. Keep the application in the foreground for one minute, then press **Win+L** and leave the desktop locked for two minutes.
+3. Unlock Windows, use the same application for one more minute, then switch to the terminal and run `mfeeder day -e` again. Its focus total should have increased by about two minutes. The two minutes spent at the lock screen should add zero.
+
+Repeat the same check with sleep and resume. If you use Remote Desktop, also try disconnecting and reconnecting to the same session.
+
 ## Usage
 
 The examples below assume `C:\mfeeder` is in the Windows `Path`.
@@ -135,7 +151,7 @@ Show today's data:
 mfeeder day
 ```
 
-Show a specific day, using `MM-DD`:
+Show the most recent January 31 on or before today (`MM-DD`):
 
 ```powershell
 mfeeder day 01-31
@@ -146,6 +162,12 @@ Group by executable:
 ```powershell
 mfeeder day -e
 ```
+
+`TIME FOCUSED` counts the time a window spends in the foreground. `TIME OPENED` counts the time a tracked window is visible, including time in the background. For new recordings, `-e` groups executable names regardless of case and counts overlapping windows of the same executable once. The detail rows show each title's accumulated time. A note in the report identifies dates that include older per-window totals.
+
+The CLI shows positive durations under one second in milliseconds, durations under one minute in seconds, and longer durations in hours and whole minutes.
+
+Reports update on tracked changes and at 30-second checkpoints. Sessions that cross midnight contribute to each local day. After an interruption the report stops at the last confirmed observation. Locking, disconnecting the Windows session, or suspending the machine pauses tracking.
 
 Group by project name, mainly useful for IDE windows:
 
@@ -179,13 +201,15 @@ The config file contains a comma-separated list of excluded executable names, wi
 EXCLUSIONS=chrome,explorer,WindowsTerminal
 ```
 
-Excluded windows are not recorded.
+Executable names match regardless of case, with or without `.exe`. Titles and classes match exactly, including spaces inside a title. The daemon checks for changes every two seconds. When an exclusion takes effect, it closes the tracked window's current interval. Earlier recordings remain in the report.
+
+Save the file as UTF-8, with or without a BOM. Keep the `EXCLUSIONS=` line even if the list is empty. If that line is missing, the daemon reports an error at startup. During a reload it keeps the last valid exclusions.
 
 ## Build From Source
 
 Requirements:
 
-- Go
+- Go 1.26 or later
 - Windows
 
 Create the output folder:
@@ -207,6 +231,12 @@ Build the CLI:
 ```powershell
 go build -o .\dist\mfeeder.exe .\cli\
 ```
+
+## GitHub Actions
+
+- Pushing to `test` runs `go vet ./...` and `go test -v ./...` on Windows. To try that branch on your laptop, build its executables with the commands above.
+- Pushing to `main` runs the same checks, then uploads both executables as an artifact on the **Build** workflow run.
+- To publish a GitHub release, run the **Release** workflow manually with a new version such as `v0.1.0`. It tests and builds `main` and attaches both executables to the release.
 
 ## Notes
 

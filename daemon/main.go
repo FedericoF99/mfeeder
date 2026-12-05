@@ -2,12 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"mfeeder/internal/appdata"
 	"mfeeder/internal/config"
-	"mfeeder/internal/shutdown"
 	"mfeeder/internal/sqlite"
-	"mfeeder/internal/watcher/core"
 	"mfeeder/internal/watcher/factory"
 	"os"
 	"path/filepath"
@@ -22,84 +21,80 @@ func main() {
 	}
 	defer logFile.Close()
 
-	cfg, err := config.LoadConfig(true)
+	err = run()
 	if err != nil {
 		log.Fatal(err)
 	}
+}
 
-	watcher := factory.NewWatcher(cfg)
+func run() error {
+	cfg, err := config.LoadConfig(true)
+	if err != nil {
+		return err
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	sdManager := shutdown.Manager{Cancel: cancel}
+	path, err := appdata.DbFile()
+	if err != nil {
+		return err
+	}
+
+	lock, err := lockRecorder(path)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 
 	db, err := sqlite.Init()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	err = sqlite.StartupClean(ctx, db)
+	defer db.Close()
+
+	err = sqlite.StartupClean(context.Background(), db)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
-	defer func() {
-		err = sqlite.CloseAll(ctx, db)
-		if err != nil {
-			log.Println(err)
-		}
-		db.Close()
-	}()
-
-	wArr, err := watcher.Snapshot(ctx)
+	watcher := factory.NewWatcher(cfg)
+	events, err := watcher.Watch()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-
-	// todo: dichiarare a priori le finestre aperte potrebbe non essere una buona idea
-	// potenzialmente una finestra minimizzata per molte ore risulterebbe aperta se non arrivano eventi che la riguardano
-	for _, w := range wArr {
-		if w.Focused {
-			err = sqlite.WindowFocused(ctx, w, db)
-			if err != nil {
-				log.Println(err)
-			}
-			continue
-		}
-		err = sqlite.WindowOpened(ctx, w, db)
-		if err != nil {
-			log.Println(err)
-		}
-	}
-
-	ch, err := watcher.Watch(&sdManager)
-	if err != nil {
-		log.Fatal(err)
-	}
+	defer watcher.Close()
 
 	log.Println("Watcher started")
 
-	for {
-		select {
-		case <-ctx.Done():
-			watcher.Close(&sdManager)
-			return
-		case event := <-ch:
-			switch event.WindowEvent {
-			case core.WindowOpened:
-				err = sqlite.WindowOpened(ctx, event.Window, db)
-			case core.WindowClosed:
-				err = sqlite.WindowClosed(ctx, event.Window, db)
-			case core.WindowFocused:
-				err = sqlite.WindowFocused(ctx, event.Window, db)
-			}
-			if err != nil {
-				log.Println(err)
-			}
+	for event := range events {
+		// A final flush has its own deadline and completes before Windows is
+		// told that the session can end.
+		timeout := 15 * time.Second
+		if event.Flushed != nil {
+			timeout = 5 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		err := sqlite.ApplyEvent(ctx, db, event)
+		cancel()
+
+		if event.Flushed != nil {
+			close(event.Flushed)
+		}
+		if err != nil {
+			return fmt.Errorf("save window observation: %w", err)
+		}
+		if event.Flushed != nil {
+			return nil
 		}
 	}
+	return fmt.Errorf("Windows watcher stopped without a final observation")
 }
 
 func setupLogger() (*os.File, error) {
 	logDir, err := appdata.LogDir()
+	if err != nil {
+		return nil, err
+	}
+
+	err = os.MkdirAll(logDir, 0755)
 	if err != nil {
 		return nil, err
 	}

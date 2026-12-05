@@ -1,15 +1,12 @@
 package core
 
-import (
-	"context"
-	"mfeeder/internal/shutdown"
-)
+import "time"
 
 type Window struct {
-	Pid     int
-	Exe     string
-	Title   string
-	Focused bool
+	Handle uintptr
+	Pid    int
+	Exe    string
+	Title  string
 }
 
 type WindowEventType string
@@ -18,15 +15,25 @@ const (
 	WindowOpened  WindowEventType = "WINDOW_OPENED"
 	WindowClosed  WindowEventType = "WINDOW_CLOSED"
 	WindowFocused WindowEventType = "WINDOW_FOCUSED"
+	FocusCleared  WindowEventType = "FOCUS_CLEARED"
 )
 
+type Change struct {
+	Kind   WindowEventType
+	Window Window
+}
+
+// A batch is one observation. A reset closes previous intervals at ResetAt,
+// which can precede At if some events were lost before a fresh snapshot.
 type WindowEvent struct {
-	Window      Window
-	WindowEvent WindowEventType
+	At      time.Time
+	ResetAt time.Time
+	Changes []Change
+	// Acknowledge the final database flush before returning from WM_ENDSESSION.
+	Flushed chan struct{}
 }
 
 type Watcher interface {
-	Snapshot(ctx context.Context) ([]Window, error)
-	Watch(sdManager *shutdown.Manager) (<-chan WindowEvent, error)
-	Close(sdManager *shutdown.Manager)
+	Watch() (<-chan WindowEvent, error)
+	Close()
 }

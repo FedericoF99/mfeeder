@@ -20,7 +20,7 @@ func newTestDB(t *testing.T) *sql.DB {
 	}
 	db.SetMaxOpenConns(1)
 
-	if err = initSchema(db); err != nil {
+	if err = initSchema(db, ""); err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
 

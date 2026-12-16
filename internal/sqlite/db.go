@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"mfeeder/internal/appdata"
+	"os"
+	"path/filepath"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -83,7 +85,7 @@ func Init() (*sql.DB, error) {
 	var version int
 	err = db.QueryRow("pragma user_version").Scan(&version)
 	if err == nil && version != schemaVersion {
-		err = initSchema(db)
+		err = initSchema(db, dbPath)
 	}
 	if err != nil {
 		db.Close()
@@ -94,7 +96,7 @@ func Init() (*sql.DB, error) {
 
 // Older databases used the mutable title and PID alone as the unique key.
 // Keep those rows under handle zero and preserve their accumulated totals.
-func initSchema(db *sql.DB) error {
+func initSchema(db *sql.DB, dbPath string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -111,6 +113,19 @@ func initSchema(db *sql.DB) error {
 	}
 	if version != 0 {
 		return fmt.Errorf("unsupported database version %d", version)
+	}
+	if dbPath != "" {
+		var hasLegacySchema bool
+		err = tx.QueryRow(`select exists(select 1 from sqlite_schema
+			where type = 'table' and name in ('sessions', 'sessions_history'))`).Scan(&hasLegacySchema)
+		if err != nil {
+			return err
+		}
+		if hasLegacySchema {
+			if err = backupBeforeMigration(db, dbPath); err != nil {
+				return fmt.Errorf("back up database before migration: %w", err)
+			}
+		}
 	}
 
 	_, err = tx.Exec(schema)
@@ -138,6 +153,23 @@ func initSchema(db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func backupBeforeMigration(db *sql.DB, dbPath string) error {
+	file, err := os.CreateTemp(filepath.Dir(dbPath), filepath.Base(dbPath)+".schema0-*.bak")
+	if err != nil {
+		return err
+	}
+	backupPath := file.Name()
+	if err = file.Close(); err == nil {
+		// Use a second connection for the snapshot while the migration transaction
+		// holds the write lock. SQLite includes committed changes still in the WAL.
+		_, err = db.Exec("vacuum main into ?", backupPath)
+	}
+	if err != nil {
+		_ = os.Remove(backupPath)
+	}
+	return err
 }
 
 func StartupClean(ctx context.Context, db *sql.DB) error {

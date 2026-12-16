@@ -1,14 +1,22 @@
 name: Build
 
 on:
+  pull_request:
+    branches: [ "main" ]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 jobs:
   checks:
+    name: Main checks
     uses: ./.github/workflows/checks.yaml
 
   build:
+    name: Windows build
     needs: checks
     runs-on: windows-latest
     steps:
@@ -20,13 +28,14 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build
-        run: |
-          mkdir dist
-          go build -ldflags="-H=windowsgui" -o ./dist/mfeederd.exe ./daemon/
-          go build -o ./dist/mfeeder.exe ./cli/
+      - name: Build daemon
+        run: go build -ldflags="-H=windowsgui" -o ./dist/mfeederd.exe ./daemon/
+
+      - name: Build CLI
+        run: go build -o ./dist/mfeeder.exe ./cli/
 
       - name: Upload artifacts
+        if: github.event_name == 'push'
         uses: actions/upload-artifact@v7
         with:
           name: mfeeder-windows-binaries-${{ github.sha }}

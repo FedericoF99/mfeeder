@@ -1,11 +1,13 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -75,6 +77,38 @@ func TestAddExclusion(t *testing.T) {
 	}
 	if !slices.Contains(cfg.exclusions, "go") {
 		t.Errorf("add exclusion failed")
+	}
+}
+
+func TestConcurrentExclusionUpdates(t *testing.T) {
+	createTempConf(t, "keep,remove")
+
+	const additions = 16
+	start := make(chan struct{})
+	var updates sync.WaitGroup
+	for i := range additions {
+		updates.Go(func() {
+			<-start
+			if err := AddExclusion(fmt.Sprintf("app-%d", i)); err != nil {
+				t.Errorf("add exclusion: %v", err)
+			}
+		})
+	}
+	updates.Go(func() {
+		<-start
+		if err := RmExclusion("remove"); err != nil {
+			t.Errorf("remove exclusion: %v", err)
+		}
+	})
+	close(start)
+	updates.Wait()
+
+	exclusions, err := GetExclusions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exclusions) != additions+1 || !slices.Contains(exclusions, "keep") || slices.Contains(exclusions, "remove") {
+		t.Fatalf("concurrent changes were lost: %v", exclusions)
 	}
 }
 

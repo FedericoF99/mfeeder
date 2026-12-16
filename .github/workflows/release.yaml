@@ -49,10 +49,28 @@ jobs:
         run: go test -v ./...
 
       - name: Build
+        env:
+          GOARCH: amd64
         run: |
           mkdir dist
           go build -ldflags="-H=windowsgui" -o ./dist/mfeederd.exe ./daemon/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -o ./dist/mfeeder.exe ./cli/
+
+      - name: Build Windows installer
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $iscc = if ($compiler) { $compiler.Source } else {
+            Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path $iscc -PathType Leaf)) { throw 'Inno Setup compiler not found' }
+          & $iscc "/DAppVersion=$($env:RELEASE_VERSION.Substring(1))" installer/mfeeder.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows installer
+        run: ./installer/test-install.ps1 -SetupPath ./dist/mfeeder-setup.exe
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -60,6 +78,8 @@ jobs:
           tag_name: ${{ inputs.version }}
           target_commitish: main
           name: ${{ inputs.version }}
+          fail_on_unmatched_files: true
           files: |
+            ./dist/mfeeder-setup.exe
             ./dist/mfeederd.exe
             ./dist/mfeeder.exe

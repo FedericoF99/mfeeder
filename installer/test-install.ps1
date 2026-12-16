@@ -10,6 +10,13 @@ $uninstaller = Join-Path $installDir 'unins000.exe'
 $cli = Join-Path $installDir 'mfeeder.exe'
 $userPath = { [Environment]::GetEnvironmentVariable('Path', 'User') }
 $originalPath = [string](& $userPath)
+$environmentKey = 'HKCU:\Environment'
+$userEnvironment = Get-Item -LiteralPath $environmentKey -ErrorAction SilentlyContinue
+$expectedPathKind = if ($userEnvironment -and 'Path' -in $userEnvironment.GetValueNames()) {
+    $userEnvironment.GetValueKind('Path')
+} else {
+    [Microsoft.Win32.RegistryValueKind]::ExpandString
+}
 
 if ((Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\mfeeder_is1') -or
     (Get-ScheduledTask -TaskPath '\' -TaskName @($taskName, 'mfeederd') -ErrorAction SilentlyContinue)) {
@@ -56,6 +63,9 @@ try {
     }
     $managedEntries = ((& $userPath) -split ';') -eq $installDir
     if (@($managedEntries).Count -ne 1) { throw 'Expected one installer-managed PATH entry' }
+    if ((Get-Item -LiteralPath $environmentKey).GetValueKind('Path') -ne $expectedPathKind) {
+        throw 'Installer changed the registry type of the user PATH'
+    }
     $task = Get-ScheduledTask -TaskName $taskName
     if ($task.Principal.RunLevel -ne 'Limited' -or $task.Principal.LogonType -ne 'Interactive' -or
         $task.Actions.Execute -ne (Join-Path $installDir 'mfeederd.exe')) {

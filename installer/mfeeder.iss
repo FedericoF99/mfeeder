@@ -50,8 +50,6 @@ const
   TaskLogonInteractiveToken = 3;
   TaskRunLevelLUA = 0;
   TaskTriggerLogon = 9;
-  RegSZ = 1;
-  ReadStringRegistryType = $10000006; { RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ }
   WmClose = $0010;
   WaitObject0 = 0;
 
@@ -72,9 +70,6 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
-function RegGetValue(RootKey: HKEY; SubKey, ValueName: String; Flags: Cardinal;
-  var ValueType: Cardinal; Data: INT_PTR; var Size: Cardinal): Integer;
-  external 'RegGetValueW@advapi32.dll stdcall';
 
 procedure ReadUserIdentity;
 var
@@ -244,11 +239,11 @@ procedure UpdatePath(Installing: Boolean);
 var
   Path, OriginalPath, Entry, ManagedEntry: String;
   Start, Count: Integer;
-  ValueType, Size: Cardinal;
-  Written: Boolean;
+  PathExists, Written: Boolean;
 begin
   Path := '';
-  if RegValueExists(HKCU, EnvironmentKey, 'Path') and
+  PathExists := RegValueExists(HKCU, EnvironmentKey, 'Path');
+  if PathExists and
     not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
     RaiseException('Could not read the Windows user PATH.');
   OriginalPath := Path;
@@ -271,9 +266,8 @@ begin
   end;
 
   if Path <> OriginalPath then begin
-    Size := 0;
-    if (RegGetValue(HKCU, EnvironmentKey, 'Path', ReadStringRegistryType, ValueType, 0, Size) = 0) and
-      (ValueType = RegSZ) then
+    { RegWriteStringValue preserves an existing REG_EXPAND_SZ value. }
+    if PathExists then
       Written := RegWriteStringValue(HKCU, EnvironmentKey, 'Path', Path)
     else
       Written := RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Path);

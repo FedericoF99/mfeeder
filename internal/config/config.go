@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"mfeeder/internal/appdata"
+	"mfeeder/internal/filelock"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,21 +50,33 @@ func (c *Conf) Reload() (bool, error) {
 
 /////
 
-// LoadConfig loads the config file or creates a default one
-func LoadConfig(ow bool) (*Conf, error) {
+// LoadConfig loads the config file or creates a default one if requested.
+func LoadConfig(createIfMissing bool) (*Conf, error) {
 	filePath, err := appdata.ConfFile()
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err = os.Stat(filePath); errors.Is(err, os.ErrNotExist) && ow {
-		cfg, err := createDefault()
-		if err != nil {
-			return nil, err
-		}
-		return cfg, nil
+	cfg, err := loadConfig(filePath)
+	if !createIfMissing || !errors.Is(err, os.ErrNotExist) {
+		return cfg, err
 	}
 
+	lock, err := filelock.Lock(filePath + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+
+	// Another process may have created or updated the file while we waited.
+	cfg, err = loadConfig(filePath)
+	if !errors.Is(err, os.ErrNotExist) {
+		return cfg, err
+	}
+	return createDefault(filePath)
+}
+
+func loadConfig(filePath string) (*Conf, error) {
 	cFile, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -106,22 +119,15 @@ func LoadConfig(ow bool) (*Conf, error) {
 	return &cfg, nil
 }
 
-func createDefault() (*Conf, error) {
-	filePath, err := appdata.ConfFile()
+func createDefault(filePath string) (*Conf, error) {
+	err := os.WriteFile(filePath, []byte("EXCLUSIONS="+defaultExclusions+"\n"), 0644)
 	if err != nil {
 		return nil, err
 	}
 
-	cfg := Conf{
+	return &Conf{
 		exclusions: strings.Split(defaultExclusions, ","),
-	}
-
-	err = os.WriteFile(filePath, []byte("EXCLUSIONS="+defaultExclusions+"\n"), 0644)
-	if err != nil {
-		return nil, err
-	}
-
-	return &cfg, nil
+	}, nil
 }
 
 // RmExclusion removes an exclusion from the config file if it exists
@@ -133,27 +139,17 @@ func RmExclusion(exc string) error {
 		return errors.New("empty exclusion not allowed")
 	}
 
-	cfg, err := LoadConfig(false)
-	if err != nil {
-		return fmt.Errorf("error loading config: %v", err)
-	}
-
-	if !slices.Contains(cfg.exclusions, exc) {
-		return errors.New("exclusion not found, you should try an existing one")
-	}
-
-	excI := slices.Index(cfg.exclusions, exc)
-	cfg.exclusions = slices.Delete(cfg.exclusions, excI, excI+1)
-
-	err = overwriteConf(cfg)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return updateConfig(func(cfg *Conf) error {
+		index := slices.Index(cfg.exclusions, exc)
+		if index == -1 {
+			return errors.New("exclusion not found, you should try an existing one")
+		}
+		cfg.exclusions = slices.Delete(cfg.exclusions, index, index+1)
+		return nil
+	})
 }
 
-// AddExclusion adds an exclusion from the config file if it doesn't exist
+// AddExclusion adds an exclusion to the config file if it doesn't exist
 // and overwrites the file with the new exclusions
 func AddExclusion(exc string) error {
 	exc = strings.TrimSpace(exc)
@@ -166,31 +162,39 @@ func AddExclusion(exc string) error {
 		return errors.New("exclusions cannot contain commas or line breaks")
 	}
 
-	cfg, err := LoadConfig(false)
-	if err != nil {
-		return fmt.Errorf("error loading config: %v", err)
-	}
-
-	if slices.Contains(cfg.exclusions, exc) {
-		return errors.New("exclusion already exists")
-	}
-
-	cfg.exclusions = append(cfg.exclusions, exc)
-
-	err = overwriteConf(cfg)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return updateConfig(func(cfg *Conf) error {
+		if slices.Contains(cfg.exclusions, exc) {
+			return errors.New("exclusion already exists")
+		}
+		cfg.exclusions = append(cfg.exclusions, exc)
+		return nil
+	})
 }
 
-func overwriteConf(cfg *Conf) error {
+func updateConfig(update func(*Conf) error) error {
 	filePath, err := appdata.ConfFile()
 	if err != nil {
 		return err
 	}
 
+	// Lock a separate file because saving replaces the configuration file.
+	lock, err := filelock.Lock(filePath + ".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	cfg, err := loadConfig(filePath)
+	if err != nil {
+		return fmt.Errorf("error loading config: %w", err)
+	}
+	if err := update(cfg); err != nil {
+		return err
+	}
+	return overwriteConf(filePath, cfg)
+}
+
+func overwriteConf(filePath string, cfg *Conf) error {
 	file, err := os.ReadFile(filePath)
 	if err != nil {
 		return err

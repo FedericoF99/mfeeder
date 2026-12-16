@@ -123,7 +123,7 @@ begin
         (Principal.LogonType = TaskLogonInteractiveToken) and (Principal.RunLevel = TaskRunLevelLUA) and
         ((CompareText(Account, UserSID) = 0) or (CompareText(Account, UserAccount) = 0)) then begin
         Action := Actions.Item(1);
-        if Action.Type = TaskActionExec then begin
+        if IDispatchInvoke(Action, False, 'Type', []) = TaskActionExec then begin
           if Action.Arguments = '' then begin
             ManualDaemon := RemoveQuotes(Action.Path);
             if CompareText(ExtractFileName(ManualDaemon), 'mfeederd.exe') = 0 then

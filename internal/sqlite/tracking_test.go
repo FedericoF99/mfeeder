@@ -106,8 +106,30 @@ func TestRecoverySnapshotOmitsUnobservedGap(t *testing.T) {
 }
 
 func TestMigrationPreservesLegacyWindowAndTotals(t *testing.T) {
-	db := newTestDB(t)
-	_, err := db.Exec(`pragma user_version = 0; drop table window_intervals; drop index pid_index; alter table sessions drop column hwnd;
+	for _, journalMode := range []string{"delete", "wal"} {
+		t.Run(journalMode, func(t *testing.T) {
+			checkMigrationPreservesLegacyWindowAndTotals(t, journalMode)
+		})
+	}
+}
+
+func checkMigrationPreservesLegacyWindowAndTotals(t *testing.T, journalMode string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mfeeder.db")
+	db, err := sql.Open("sqlite", path+"?_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = initSchema(db, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("pragma journal_mode = " + journalMode); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`pragma user_version = 0; drop table window_intervals; drop index pid_index; alter table sessions drop column hwnd;
 	create unique index pid_index on sessions(pid,exe,title);
 	insert into sessions (pid,exe,title,time_opened_ms,time_focused_ms,opened_started_at_ms,focused_started_at_ms,opened,focused,session_date)
 	values (3,'IDE','A',100,50,1,1,1,1,'2025-01-01')`)
@@ -115,7 +137,7 @@ func TestMigrationPreservesLegacyWindowAndTotals(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := initSchema(db); err != nil {
+		if err := initSchema(db, path); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -128,6 +150,25 @@ func TestMigrationPreservesLegacyWindowAndTotals(t *testing.T) {
 	}
 	if opened != 100 || focused != 50 {
 		t.Fatalf("migrated totals %d/%d", opened, focused)
+	}
+	backups, err := filepath.Glob(filepath.Join(dir, "mfeeder.db.schema0-*.bak"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected one pre-migration backup, found %v: %v", backups, err)
+	}
+	backup, err := sql.Open("sqlite", backups[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backup.Close()
+	var version int
+	if err := backup.QueryRow("pragma user_version").Scan(&version); err != nil || version != 0 {
+		t.Fatalf("backup schema version = %d, err = %v", version, err)
+	}
+	if err := backup.QueryRow("select time_opened_ms,time_focused_ms from sessions").Scan(&opened, &focused); err != nil {
+		t.Fatal(err)
+	}
+	if opened != 100 || focused != 50 {
+		t.Fatalf("backup totals %d/%d", opened, focused)
 	}
 }
 
@@ -167,7 +208,7 @@ func TestApplyEventWithBusyDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			if err := initSchema(db); err != nil {
+			if err := initSchema(db, ""); err != nil {
 				t.Fatal(err)
 			}
 

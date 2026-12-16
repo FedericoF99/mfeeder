@@ -43,95 +43,24 @@ In that case the database, config file, and logs are stored there instead of `%L
 
 ## Install
 
-Download the latest release from the GitHub Releases page.
+1. Download `mfeeder-setup.exe` from [GitHub Releases](https://github.com/FedericoF99/mfeeder/releases/latest).
+2. Run the setup with your Windows account. It installs both executables in `%LOCALAPPDATA%\Programs\mfeeder` and adds that folder to your user `Path`. The setup requires no administrator privileges.
+3. Keep **Start mfeeder when I sign in to Windows** selected to record automatically at sign-in. Select **Start recording now** on the last page to start in the current session. You can also use **Start recording** under **mfeeder** in the Start menu.
+4. Open a new terminal and run `mfeeder --help` or `mfeeder day`.
 
-The release contains:
+The daemon creates a default configuration on its first run if the data folder has none. For a custom data folder, set `MFEEDER_DATA_DIR` as a Windows user environment variable with an absolute path so that both the CLI and the daemon can use it after sign-in.
 
-```text
-mfeeder.exe
-mfeederd.exe
-```
-
-Create a folder, for example:
-
-```text
-C:\mfeeder
-```
-
-Put these files inside it:
-
-```text
-C:\mfeeder\mfeeder.exe
-C:\mfeeder\mfeederd.exe
-```
-
-### Configure the daemon in Task Scheduler:
-
-To start it automatically with Windows, use Task Scheduler:
-
-1. Open **Task Scheduler**
-2. Click **Create Task**
-3. In **General**:
-   - name: `mfeederd`
-   - enable **Run only when user is logged on**
-   - leave **Run with highest privileges** unchecked for normal desktop tracking
-4. In **Triggers**:
-   - add a new trigger
-   - begin the task: **At log on**
-5. In **Actions**:
-   - action: **Start a program**
-   - program:
-     ```text
-     C:\mfeeder\mfeederd.exe
-     ```
-   - start in:
-     ```text
-     C:\mfeeder
-     ```
-6. In **Conditions**:
-   - disable conditions you do not want, for example "start only if on AC power"
-7. In **Settings**:
-   - enable **Allow task to be run on demand**
-   - enable **Run task as soon as possible after a scheduled start is missed**
-8. Save the task
-9. Right click the task and choose **Run** to test it
-
-The `Start in` value is not required for data files anymore, but it is still a good idea to keep it set to the install folder.
-The first run creates the default config file if it does not exist.
-If you want to run `mfeeder.exe` from any terminal, add this folder to the Windows `Path` environment variable:
-
-```text
-C:\mfeeder
-```
-
-One way to do it:
-
-1. Open the Windows Start menu
-2. Search **Environment Variables**
-3. Open **Edit environment variables for your account**
-4. Select `Path`
-5. Click **Edit**
-6. Click **New**
-7. Add:
-   ```text
-   C:\mfeeder
-   ```
-8. Save everything
-9. Open a new terminal
-
-Then check:
-
-```powershell
-mfeeder --help
-```
+The release also includes `mfeeder.exe` and `mfeederd.exe` for manual installations. Keep them together in a stable folder and start `mfeederd.exe` in your Windows desktop session.
 
 ## Updating an existing installation
 
-1. Stop the running daemon and close the CLI. If you use Task Scheduler, end the running task and wait for `mfeederd.exe` to exit.
-2. Back up the data folder (`%LOCALAPPDATA%\mfeeder` or your `MFEEDER_DATA_DIR` override).
-3. Replace both executables, keep the same data folder, and start the task again.
+Run the new `mfeeder-setup.exe` with the same Windows account. Close any running CLI commands first. Setup closes the installed daemon before replacing the executables. Leave **Start recording now** selected to resume recording when setup finishes.
 
-You can keep your existing `mfeeder.db`. Starting the daemon or running `mfeeder day` upgrades a version 0 database to version 1 in a single SQLite transaction. The reports use the stored daily totals for older recordings, including any inaccurate durations recorded at the time. New recordings use `window_intervals` to store the start and last confirmed end of each opening and focus interval. To roll back, stop the daemon and restore the backup together with the old binaries.
+The installer keeps the database, configuration, and logs in their existing data folder (`%LOCALAPPDATA%\mfeeder` or the folder selected by `MFEEDER_DATA_DIR`). If the database still uses schema version 0, the first daemon start or `mfeeder day` makes a SQLite backup named `mfeeder.db.schema0-*.bak` alongside the database before upgrading it in a transaction. The backup retains the original schema for rollback. To roll back a schema upgrade, stop the daemon and restore that database backup together with the old binaries.
+
+### Switching from a manual installation
+
+If the manual installation already uses the data folder above, run the setup under the same account. If you set `MFEEDER_DATA_DIR` only in a shell or used a relative path, first set it as a Windows user environment variable pointing to the existing data folder by absolute path. Setup disables a matching `mfeederd` task from the previous instructions when it can verify that the task belongs to the current user. For a custom task, disable it and stop its daemon before running Setup. Remove the old binaries' folder from your user `Path` if you added it.
 
 ### Checking the update on Windows
 
@@ -143,7 +72,7 @@ Repeat the same check with sleep and resume. If you use Remote Desktop, also try
 
 ## Usage
 
-The examples below assume `C:\mfeeder` is in the Windows `Path`.
+The examples below assume `mfeeder.exe` is on your Windows `Path`.
 
 Show today's data:
 
@@ -164,6 +93,8 @@ mfeeder day -e
 ```
 
 `TIME FOCUSED` counts the time a window spends in the foreground. `TIME OPENED` counts the time a tracked window is visible, including time in the background. For new recordings, `-e` groups executable names regardless of case and counts overlapping windows of the same executable once. The detail rows show each title's accumulated time. A note in the report identifies dates that include older per-window totals.
+
+Reports use the stored daily totals for older recordings, including any inaccurate durations recorded at the time.
 
 The CLI shows positive durations under one second in milliseconds, durations under one minute in seconds, and longer durations in hours and whole minutes.
 
@@ -232,11 +163,17 @@ Build the CLI:
 go build -o .\dist\mfeeder.exe .\cli\
 ```
 
+After building both executables for Windows x64, compile `dist\mfeeder-setup.exe` from the repository root with Inno Setup 6.7 and `ISCC.exe` on your `Path`.
+
+```powershell
+ISCC.exe /DAppVersion=1.1.0 .\installer\mfeeder.iss
+```
+
 ## GitHub Actions
 
 - Pushing to `test` runs `go vet ./...` and `go test -v ./...` on Windows. To try that branch on your laptop, build its executables with the commands above.
 - Pushing to `main` runs the same checks, then uploads both executables as an artifact on the **Build** workflow run.
-- To publish a GitHub release, run the **Release** workflow manually with a new version such as `v0.1.0`. It tests and builds `main` and attaches both executables to the release.
+- To publish a GitHub release, run the **Release** workflow manually with a new version such as `v1.1.0`. It tests and builds `main`, compiles and checks the Windows installer with Inno Setup, and attaches `mfeeder-setup.exe` and both standalone executables to the release.
 
 ## Notes
 
@@ -246,14 +183,6 @@ The binaries can be installed in any stable folder. Runtime data is stored under
 
 ## Uninstall
 
-To remove mfeeder:
+In Windows **Settings → Apps → Installed apps**, select **mfeeder** and choose **Uninstall**. This stops the daemon and removes the installed executables, shortcuts, scheduled task, and the `Path` entry added by Setup. The database, configuration, and logs remain in the data folder. Delete that folder separately if you want to erase your local history and settings.
 
-1. Delete the `mfeederd` task from Task Scheduler
-2. Delete the install folder, for example:
-   ```text
-   C:\mfeeder
-   ```
-3. Optionally delete local data:
-   ```text
-   %LOCALAPPDATA%\mfeeder
-   ```
+For a manual installation, stop the daemon, remove any scheduled task you created for it, and delete the standalone executables.

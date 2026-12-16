@@ -1,9 +1,14 @@
 name: Test
 
 on:
-  push:
+  pull_request:
     branches: [ "test" ]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
 
 jobs:
   checks:
+    name: Test checks
     uses: ./.github/workflows/checks.yaml

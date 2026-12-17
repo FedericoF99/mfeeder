@@ -44,7 +44,6 @@ const
   ProcessQueryLimitedInformation = $1000;
   Synchronize = $100000;
   TaskActionExec = 0;
-  TaskCreateOrUpdate = 6;
   TaskEnumHidden = 1;
   TaskInstancesIgnoreNew = 2;
   TaskLogonInteractiveToken = 3;
@@ -137,6 +136,35 @@ begin
   end;
 end;
 
+procedure RegisterAutostartTask(XmlText: String);
+var
+  XmlFile: String;
+  XmlLines: TArrayOfString;
+  Output: TExecOutput;
+  ExitCode, I: Integer;
+begin
+  XmlFile := ExpandConstant('{tmp}\mfeeder-task.xml');
+  StringChangeEx(XmlText, 'encoding="UTF-16"', 'encoding="UTF-8"', False);
+  SetArrayLength(XmlLines, 1);
+  XmlLines[0] := XmlText;
+  if not SaveStringsToUTF8File(XmlFile, XmlLines, False) then
+    RaiseException('Could not write the autostart task definition.');
+  try
+    if not ExecAndCaptureOutput(ExpandConstant('{sys}\schtasks.exe'),
+      '/Create /TN "' + TaskName + '" /XML "' + XmlFile + '" /F /HRESULT',
+      '', SW_HIDE, ewWaitUntilTerminated, ExitCode, Output) then
+      RaiseException('Could not start the Windows task scheduler.');
+    for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+      Log(Output.StdOut[I]);
+    for I := 0 to GetArrayLength(Output.StdErr) - 1 do
+      Log(Output.StdErr[I]);
+    if ExitCode <> 0 then
+      RaiseException('Could not register the autostart task (exit code ' + IntToStr(ExitCode) + ').');
+  finally
+    DeleteFile(XmlFile);
+  end;
+end;
+
 procedure ConfigureAutostart;
 var
   Definition, Registration, Settings, Principal, Trigger, Action: Variant;
@@ -170,8 +198,7 @@ begin
   Action.Path := ExpandConstant('{app}\mfeederd.exe');
   Action.WorkingDirectory := ExpandConstant('{app}');
   Log('Registering the autostart task.');
-  TaskFolder.RegisterTask(TaskName, Definition.XmlText, TaskCreateOrUpdate,
-    UserAccount, '', TaskLogonInteractiveToken, '');
+  RegisterAutostartTask(Definition.XmlText);
 end;
 
 function StopDaemon(const OtherDaemon: String): Boolean;

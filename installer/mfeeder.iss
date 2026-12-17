@@ -139,15 +139,20 @@ end;
 procedure RegisterAutostartTask(XmlText: String);
 var
   XmlFile: String;
-  XmlLines: TArrayOfString;
+  XmlBytes: AnsiString;
   Output: TExecOutput;
   ExitCode, I: Integer;
 begin
   XmlFile := ExpandConstant('{tmp}\mfeeder-task.xml');
-  StringChangeEx(XmlText, 'encoding="UTF-16"', 'encoding="UTF-8"', False);
-  SetArrayLength(XmlLines, 1);
-  XmlLines[0] := XmlText;
-  if not SaveStringsToUTF8File(XmlFile, XmlLines, False) then
+  { Preserve the UTF-16LE encoding used by Task Scheduler. }
+  if Copy(XmlText, 1, 1) <> #$FEFF then
+    XmlText := #$FEFF + XmlText;
+  SetLength(XmlBytes, Length(XmlText) * 2);
+  for I := 1 to Length(XmlText) do begin
+    XmlBytes[I * 2 - 1] := AnsiChar(Ord(XmlText[I]) and $FF);
+    XmlBytes[I * 2] := AnsiChar(Ord(XmlText[I]) shr 8);
+  end;
+  if not SaveStringToFile(XmlFile, XmlBytes, False) then
     RaiseException('Could not write the autostart task definition.');
   try
     if not ExecAndCaptureOutput(ExpandConstant('{sys}\schtasks.exe'),

@@ -139,21 +139,17 @@ end;
 procedure RegisterAutostartTask(XmlText: String);
 var
   XmlFile: String;
-  XmlBytes: AnsiString;
+  XmlDocument: Variant;
   Output: TExecOutput;
   ExitCode, I: Integer;
 begin
   XmlFile := ExpandConstant('{tmp}\mfeeder-task.xml');
-  { Preserve the UTF-16LE encoding used by Task Scheduler. }
-  if Copy(XmlText, 1, 1) <> #$FEFF then
-    XmlText := #$FEFF + XmlText;
-  SetLength(XmlBytes, Length(XmlText) * 2);
-  for I := 1 to Length(XmlText) do begin
-    XmlBytes[I * 2 - 1] := AnsiChar(Ord(XmlText[I]) and $FF);
-    XmlBytes[I * 2] := AnsiChar(Ord(XmlText[I]) shr 8);
-  end;
-  if not SaveStringToFile(XmlFile, XmlBytes, False) then
-    RaiseException('Could not write the autostart task definition.');
+  { XMLDOM preserves the encoding in the task definition when saving it. }
+  XmlDocument := CreateOleObject('Msxml2.DOMDocument.6.0');
+  XmlDocument.async := False;
+  if not XmlDocument.loadXML(XmlText) then
+    RaiseException('Could not parse the autostart task definition: ' + XmlDocument.parseError.reason);
+  XmlDocument.save(XmlFile);
   try
     if not ExecAndCaptureOutput(ExpandConstant('{sys}\schtasks.exe'),
       '/Create /TN "' + TaskName + '" /XML "' + XmlFile + '" /F /HRESULT',

@@ -170,8 +170,8 @@ begin
   Action.Path := ExpandConstant('{app}\mfeederd.exe');
   Action.WorkingDirectory := ExpandConstant('{app}');
   Log('Registering the autostart task.');
-  TaskFolder.RegisterTaskDefinition(TaskName, Definition, TaskCreateOrUpdate,
-    UserSID, Unassigned, TaskLogonInteractiveToken, Unassigned);
+  TaskFolder.RegisterTask(TaskName, Definition.XmlText, TaskCreateOrUpdate,
+    UserAccount, '', TaskLogonInteractiveToken, '');
 end;
 
 function StopDaemon(const OtherDaemon: String): Boolean;

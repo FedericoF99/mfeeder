@@ -23,3 +23,7 @@ jobs:
 
       - name: Test
         run: go test -v ./...
+
+      - name: Build and verify Windows installer
+        if: github.event_name == 'pull_request'
+        run: ./installer/build-and-test.ps1 -Version 'v0.0.0'

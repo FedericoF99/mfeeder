@@ -147,23 +147,29 @@ begin
     Exit;
   end;
 
+  Log('Creating the autostart task definition.');
   Definition := TaskService.NewTask(0);
   Registration := Definition.RegistrationInfo;
   Registration.Author := TaskAuthor;
+  Log('Configuring the autostart task principal.');
   Principal := Definition.Principal;
   Principal.UserId := UserSID;
   Principal.LogonType := TaskLogonInteractiveToken;
   Principal.RunLevel := TaskRunLevelLUA;
+  Log('Configuring the autostart task settings.');
   Settings := Definition.Settings;
   Settings.ExecutionTimeLimit := 'PT0S';
   Settings.DisallowStartIfOnBatteries := False;
   Settings.StopIfGoingOnBatteries := False;
   Settings.MultipleInstances := TaskInstancesIgnoreNew;
+  Log('Configuring the autostart logon trigger.');
   Trigger := Definition.Triggers.Create(TaskTriggerLogon);
   Trigger.UserId := UserSID;
+  Log('Configuring the autostart task action.');
   Action := Definition.Actions.Create(TaskActionExec);
   Action.Path := ExpandConstant('{app}\mfeederd.exe');
   Action.WorkingDirectory := ExpandConstant('{app}');
+  Log('Registering the autostart task.');
   TaskFolder.RegisterTaskDefinition(TaskName, Definition, TaskCreateOrUpdate,
     UserSID, Unassigned, TaskLogonInteractiveToken, Unassigned);
 end;
@@ -296,16 +302,23 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Step, ErrorMessage: String;
 begin
   if CurStep = ssPostInstall then begin
+    Step := 'update the user PATH';
     try
+      Log('Updating the user PATH.');
       UpdatePath(True);
+      Step := 'configure autostart';
       ConfigureAutostart;
+      Step := 'disable the previous scheduled task';
       if not VarIsEmpty(ManualTask) then
         ManualTask.Enabled := False;
     except
+      ErrorMessage := GetExceptionMessage;
       IntegrationFailed := True;
-      RaiseException(GetExceptionMessage);
+      RaiseException('Could not ' + Step + ': ' + ErrorMessage);
     end;
   end else if CurStep = ssDone then begin
     SetupComplete := True;

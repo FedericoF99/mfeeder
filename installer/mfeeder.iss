@@ -44,14 +44,11 @@ const
   ProcessQueryLimitedInformation = $1000;
   Synchronize = $100000;
   TaskActionExec = 0;
-  TaskCreateOrUpdate = 6;
   TaskEnumHidden = 1;
   TaskInstancesIgnoreNew = 2;
   TaskLogonInteractiveToken = 3;
   TaskRunLevelLUA = 0;
   TaskTriggerLogon = 9;
-  RegSZ = 1;
-  ReadStringRegistryType = $10000006; { RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ }
   WmClose = $0010;
   WaitObject0 = 0;
 
@@ -72,9 +69,6 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
-function RegGetValue(RootKey: HKEY; SubKey, ValueName: String; Flags: Cardinal;
-  var ValueType: Cardinal; Data: INT_PTR; var Size: Cardinal): Integer;
-  external 'RegGetValueW@advapi32.dll stdcall';
 
 procedure ReadUserIdentity;
 var
@@ -128,7 +122,7 @@ begin
         (Principal.LogonType = TaskLogonInteractiveToken) and (Principal.RunLevel = TaskRunLevelLUA) and
         ((CompareText(Account, UserSID) = 0) or (CompareText(Account, UserAccount) = 0)) then begin
         Action := Actions.Item(1);
-        if Action.Type = TaskActionExec then begin
+        if IDispatchInvoke(Action, False, 'Type', []) = TaskActionExec then begin
           if Action.Arguments = '' then begin
             ManualDaemon := RemoveQuotes(Action.Path);
             if CompareText(ExtractFileName(ManualDaemon), 'mfeederd.exe') = 0 then
@@ -142,6 +136,36 @@ begin
   end;
 end;
 
+procedure RegisterAutostartTask(XmlText: String);
+var
+  XmlFile: String;
+  XmlDocument: Variant;
+  Output: TExecOutput;
+  ExitCode, I: Integer;
+begin
+  XmlFile := ExpandConstant('{tmp}\mfeeder-task.xml');
+  { XMLDOM preserves the encoding in the task definition when saving it. }
+  XmlDocument := CreateOleObject('Msxml2.DOMDocument.6.0');
+  XmlDocument.async := False;
+  if not XmlDocument.loadXML(XmlText) then
+    RaiseException('Could not parse the autostart task definition: ' + XmlDocument.parseError.reason);
+  XmlDocument.save(XmlFile);
+  try
+    if not ExecAndCaptureOutput(ExpandConstant('{sys}\schtasks.exe'),
+      '/Create /TN "' + TaskName + '" /XML "' + XmlFile + '" /F /HRESULT',
+      '', SW_HIDE, ewWaitUntilTerminated, ExitCode, Output) then
+      RaiseException('Could not start the Windows task scheduler.');
+    for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+      Log(Output.StdOut[I]);
+    for I := 0 to GetArrayLength(Output.StdErr) - 1 do
+      Log(Output.StdErr[I]);
+    if ExitCode <> 0 then
+      RaiseException('Could not register the autostart task (exit code ' + IntToStr(ExitCode) + ').');
+  finally
+    DeleteFile(XmlFile);
+  end;
+end;
+
 procedure ConfigureAutostart;
 var
   Definition, Registration, Settings, Principal, Trigger, Action: Variant;
@@ -152,25 +176,30 @@ begin
     Exit;
   end;
 
+  Log('Creating the autostart task definition.');
   Definition := TaskService.NewTask(0);
   Registration := Definition.RegistrationInfo;
   Registration.Author := TaskAuthor;
+  Log('Configuring the autostart task principal.');
   Principal := Definition.Principal;
   Principal.UserId := UserSID;
   Principal.LogonType := TaskLogonInteractiveToken;
   Principal.RunLevel := TaskRunLevelLUA;
+  Log('Configuring the autostart task settings.');
   Settings := Definition.Settings;
   Settings.ExecutionTimeLimit := 'PT0S';
   Settings.DisallowStartIfOnBatteries := False;
   Settings.StopIfGoingOnBatteries := False;
   Settings.MultipleInstances := TaskInstancesIgnoreNew;
+  Log('Configuring the autostart logon trigger.');
   Trigger := Definition.Triggers.Create(TaskTriggerLogon);
   Trigger.UserId := UserSID;
+  Log('Configuring the autostart task action.');
   Action := Definition.Actions.Create(TaskActionExec);
   Action.Path := ExpandConstant('{app}\mfeederd.exe');
   Action.WorkingDirectory := ExpandConstant('{app}');
-  TaskFolder.RegisterTaskDefinition(TaskName, Definition, TaskCreateOrUpdate,
-    UserSID, Unassigned, TaskLogonInteractiveToken, Unassigned);
+  Log('Registering the autostart task.');
+  RegisterAutostartTask(Definition.XmlText);
 end;
 
 function StopDaemon(const OtherDaemon: String): Boolean;
@@ -244,11 +273,11 @@ procedure UpdatePath(Installing: Boolean);
 var
   Path, OriginalPath, Entry, ManagedEntry: String;
   Start, Count: Integer;
-  ValueType, Size: Cardinal;
-  Written: Boolean;
+  PathExists, Written: Boolean;
 begin
   Path := '';
-  if RegValueExists(HKCU, EnvironmentKey, 'Path') and
+  PathExists := RegValueExists(HKCU, EnvironmentKey, 'Path');
+  if PathExists and
     not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
     RaiseException('Could not read the Windows user PATH.');
   OriginalPath := Path;
@@ -271,9 +300,8 @@ begin
   end;
 
   if Path <> OriginalPath then begin
-    Size := 0;
-    if (RegGetValue(HKCU, EnvironmentKey, 'Path', ReadStringRegistryType, ValueType, 0, Size) = 0) and
-      (ValueType = RegSZ) then
+    { RegWriteStringValue preserves an existing REG_EXPAND_SZ value. }
+    if PathExists then
       Written := RegWriteStringValue(HKCU, EnvironmentKey, 'Path', Path)
     else
       Written := RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Path);
@@ -302,16 +330,23 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Step, ErrorMessage: String;
 begin
   if CurStep = ssPostInstall then begin
+    Step := 'update the user PATH';
     try
+      Log('Updating the user PATH.');
       UpdatePath(True);
+      Step := 'configure autostart';
       ConfigureAutostart;
+      Step := 'disable the previous scheduled task';
       if not VarIsEmpty(ManualTask) then
         ManualTask.Enabled := False;
     except
+      ErrorMessage := GetExceptionMessage;
       IntegrationFailed := True;
-      RaiseException(GetExceptionMessage);
+      RaiseException('Could not ' + Step + ': ' + ErrorMessage);
     end;
   end else if CurStep = ssDone then begin
     SetupComplete := True;

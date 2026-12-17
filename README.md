@@ -171,8 +171,8 @@ ISCC.exe /DAppVersion=1.1.0 .\installer\mfeeder.iss
 
 ## GitHub Actions
 
-- Pushing to `test` runs `go vet ./...` and `go test -v ./...` on Windows. To try that branch on your laptop, build its executables with the commands above.
-- Pushing to `main` runs the same checks, then uploads both executables as an artifact on the **Build** workflow run.
+- Pull requests to `test` or `main` run Go checks on Windows and build and test the installer with version `v0.0.0`.
+- Pushing to `main` runs the Go checks, builds both executables, and uploads them as an artifact on the **Build** workflow run.
 - To publish a GitHub release, run the **Release** workflow manually with a new version such as `v1.1.0`. It tests and builds `main`, compiles and checks the Windows installer with Inno Setup, and attaches `mfeeder-setup.exe` and both standalone executables to the release.
 
 ## Notes
